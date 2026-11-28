@@ -243,7 +243,7 @@ class TestCookieOnlyAuth(unittest.TestCase):
         body = resp.get_json()
         self.assertFalse(body['success'])
         self.assertTrue(body['headless'])
-        self.assertIn('node browser_login.js --server', body['command'])
+        self.assertIn('python browser_login.py --server', body['command'])
 
     def test_browser_login_runner_saves_session_and_resumes_jobs(self):
         tm = MagicMock()

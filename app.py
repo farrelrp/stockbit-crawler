@@ -593,7 +593,7 @@ class BrowserLoginRunner:
                 return {'success': False, 'error': 'Browser login already in progress'}
 
             if not self._has_display():
-                cmd = f"node browser_login.js --server {server_origin or 'http://<this-server>:5000'}"
+                cmd = f"python browser_login.py --server {server_origin or 'http://<this-server>:5151'}"
                 return {
                     'success': False,
                     'headless': True,
@@ -623,8 +623,8 @@ class BrowserLoginRunner:
 
     def _run(self, timeout_sec: int):
         import subprocess
-        script_path = str(BASE_DIR / 'browser_login.js')
-        cmd = ['node', script_path, '--json', '--timeout', str(timeout_sec)]
+        script_path = str(BASE_DIR / 'browser_login.py')
+        cmd = [sys.executable, script_path, '--json', '--timeout', str(timeout_sec)]
         stdout_chunks = []
         try:
             self._status = 'waiting_for_login'

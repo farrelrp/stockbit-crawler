@@ -8,9 +8,8 @@ Once signed in, the app automatically renews your **24-hour** access token and r
 
 ## One-Time Prerequisites
 
-- **Python 3.10+**
-- **Node.js 18+** (download from [nodejs.org](https://nodejs.org) — LTS version)
-- **Playwright & Chromium**: You do **not** need to install these manually. The first time you click **Open Browser & Login**, the script installs both automatically.
+- **Python 3.10+** (no Node.js required!)
+- **Playwright & Chromium**: You do **not** need to install these manually. The first time you click **Open Browser & Login**, `browser_login.py` installs both automatically into your Python environment.
 
 ---
 
@@ -79,5 +78,5 @@ Back on **Settings → Current Session Details**, you'll see both your **Bearer 
 - **Only need to re-login if the laptop was off for more than 7 days** (or if you manually logged out of Stockbit) — just click **Open Browser & Login** again.
 - **Want to run browser login directly from Terminal / PowerShell?**
   ```bash
-  node browser_login.js --server http://localhost:5151
+  python browser_login.py --server http://localhost:5151
   ```
