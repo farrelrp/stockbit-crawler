@@ -35,12 +35,15 @@
                 </div>
             </div>
 
-            <div class="d-flex gap-2">
+            <div class="d-flex flex-wrap gap-2">
                 <button class="btn btn-outline-info" type="button" data-bs-toggle="collapse" data-bs-target="#tokenDecoder" aria-expanded="false" aria-controls="tokenDecoder" onclick="decodeCurrentToken()">
                     <i class="bi bi-code-square"></i> Decode JWT
                 </button>
+                <button class="btn btn-outline-success" type="button" id="refresh-session-btn" onclick="refreshSessionFromCookies()">
+                    <i class="bi bi-arrow-clockwise"></i> Refresh Session Now
+                </button>
                 <button class="btn btn-primary" type="button" onclick="toggleUpdateForm()">
-                    <i class="bi bi-pencil-square"></i> Update Token & Cookies
+                    <i class="bi bi-pencil-square"></i> Update Session / Cookies
                 </button>
             </div>
 
@@ -56,6 +59,54 @@
                             <pre id="jwt-payload" class="bg-white p-2 border rounded small" style="max-height: 200px; overflow: auto;"></pre>
                         </div>
                     </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Interactive Browser Login (No 2Captcha, Works with Google) -->
+    <div class="card mb-4 shadow-sm" id="browser-login-card">
+        <div class="card-header bg-dark text-white">
+            <div class="d-flex justify-content-between align-items-center">
+                <h5 class="mb-0"><i class="bi bi-window"></i> Browser Login (Recommended — No 2Captcha)</h5>
+                <span class="badge bg-light text-dark" id="browser-login-badge">Ready</span>
+            </div>
+        </div>
+        <div class="card-body">
+            <p class="text-muted mb-3">
+                Opens a real browser window at Stockbit so you can log in normally (Google or email).
+                Once logged in, all <code>HttpOnly</code> session/refresh cookies and the 24h JWT are captured automatically — no DevTools and no 2Captcha needed.
+                Auto-installs Playwright if missing.
+            </p>
+
+            <div id="browser-login-result" style="display:none;" class="mb-3"></div>
+
+            <div class="d-flex flex-wrap gap-2 mb-3">
+                <button class="btn btn-dark" id="browser-login-btn" onclick="startBrowserLogin()">
+                    <i class="bi bi-box-arrow-in-right"></i> Open Browser &amp; Login
+                </button>
+                <button class="btn btn-outline-secondary" id="browser-login-cancel-btn" style="display:none;" onclick="cancelBrowserLogin()">
+                    Cancel
+                </button>
+            </div>
+
+            <div class="bg-light border rounded p-2 mb-3">
+                <small class="text-muted d-block mb-1">
+                    <strong>Headless VPS?</strong> Run this 1-line command on your laptop/PC — log in normally and it pushes the session straight here:
+                </small>
+                <div class="input-group input-group-sm">
+                    <input type="text" class="form-control font-monospace" id="remote-browser-login-cmd" readonly value="node browser_login.js --server ...">
+                    <button class="btn btn-outline-secondary" type="button" onclick="copyToClipboard('remote-browser-login-cmd')">
+                        <i class="bi bi-clipboard"></i> Copy
+                    </button>
+                </div>
+            </div>
+
+            <div id="browser-login-progress" style="display:none;">
+                <h6 class="text-muted"><i class="bi bi-terminal"></i> Browser Login Progress</h6>
+                <div id="browser-login-log"
+                     class="bg-dark text-info font-monospace p-3 rounded"
+                     style="max-height: 180px; overflow-y: auto; font-size: 0.85em;">
                 </div>
             </div>
         </div>
@@ -174,14 +225,15 @@
         </div>
         <div class="card-body">
             <div class="alert alert-info">
-                <strong>How to get your Bearer token:</strong>
-                <ol>
+                <strong>Easy 3-Step Setup (works with Google Login &amp; Stockbit's cookie-only auth):</strong>
+                <ol class="mb-1">
                     <li>Login to <a href="https://stockbit.com/login" target="_blank">Stockbit.com</a> in your browser</li>
-                    <li>Open Developer Tools (F12)</li>
-                    <li>Go to the Network tab</li>
-                    <li>Look for any API request (like to <code>exodus.stockbit.com</code>)</li>
-                    <li>Find the <code>Authorization</code> header and copy the token (without the "Bearer " prefix)</li>
+                    <li>Open Developer Tools (F12) → <strong>Network</strong> tab → click any request to <code>exodus.api.stockbit.com</code></li>
+                    <li>Right-click the request → <strong>Copy</strong> → <strong>Copy as cURL</strong>, and paste it below!</li>
                 </ol>
+                <small class="text-muted">
+                    Once saved, the app automatically renews your 24h access token and rotates the 7-day refresh cookie in the background — no manual token hunting needed.
+                </small>
             </div>
             
             <div id="token-status-display" class="mb-3">
@@ -190,34 +242,30 @@
             
             <form id="token-form">
                 <div class="mb-3">
-                    <label for="bearer-token" class="form-label">Bearer Token:</label>
-                    <textarea 
-                        id="bearer-token" 
-                        class="form-control" 
-                        rows="4" 
-                        placeholder="Paste your Bearer token here..."
-                        required
-                    ></textarea>
-                    <small class="text-muted">
-                        This is the JWT token from the Authorization header
-                    </small>
-                </div>
-                
-                <div class="mb-3">
-                    <label for="cookies" class="form-label">Cookies (Optional, for Orderbook streaming):</label>
+                    <label for="cookies" class="form-label fw-bold">Paste Copy-as-cURL or Cookie Header (Recommended):</label>
                     <textarea 
                         id="cookies" 
-                        class="form-control" 
-                        rows="3" 
-                        placeholder="Paste your Cookie header here (e.g., from Postman)..."
+                        class="form-control font-monospace" 
+                        rows="4" 
+                        placeholder="Paste 'Copy as cURL' from DevTools or raw Cookie header here..."
                     ></textarea>
                     <small class="text-muted">
-                        <strong>Optional but recommended for stable WebSocket connections.</strong> Copy the entire Cookie header from Postman or Browser DevTools. This helps keep orderbook connections alive for hours.
+                        Automatically extracts your HttpOnly session cookies, fetches the 24h Bearer JWT from <code>/auth/v1/session</code>, and enables automatic background refresh.
                     </small>
+                </div>
+
+                <div class="mb-3">
+                    <label for="bearer-token" class="form-label">Bearer Token (Optional — Legacy):</label>
+                    <textarea 
+                        id="bearer-token" 
+                        class="form-control font-monospace" 
+                        rows="2" 
+                        placeholder="Optional: paste a raw Bearer JWT if not using cookies..."
+                    ></textarea>
                 </div>
                 
                 <button type="submit" class="btn btn-primary">
-                    <i class="fas fa-save"></i> Save Token & Cookies
+                    <i class="fas fa-save"></i> Save Session &amp; Auto-Fetch Token
                 </button>
             </form>
         </div>
@@ -277,7 +325,101 @@ document.addEventListener('DOMContentLoaded', () => {
     loadDefaults();
     checkCaptchaConfig();
     checkCredentialsStatus();
+    const cmdInput = document.getElementById('remote-browser-login-cmd');
+    if (cmdInput) {
+        cmdInput.value = `node browser_login.js --server ${window.location.origin}`;
+    }
 });
+
+// ===== Interactive Browser Login =====
+let browserLoginPollInterval = null;
+
+function startBrowserLogin() {
+    const btn = document.getElementById('browser-login-btn');
+    const cancelBtn = document.getElementById('browser-login-cancel-btn');
+    const badge = document.getElementById('browser-login-badge');
+    const progressDiv = document.getElementById('browser-login-progress');
+    const logDiv = document.getElementById('browser-login-log');
+    const resultDiv = document.getElementById('browser-login-result');
+
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Waiting for login...';
+    cancelBtn.style.display = 'inline-block';
+    badge.textContent = 'Running';
+    badge.className = 'badge bg-warning text-dark';
+    progressDiv.style.display = 'block';
+    logDiv.innerHTML = '';
+    resultDiv.style.display = 'none';
+
+    fetch('/api/token/browser-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            browserLoginPollInterval = setInterval(pollBrowserLoginStatus, 1000);
+        } else {
+            resetBrowserLoginUI('Error', 'bg-danger');
+            resultDiv.style.display = 'block';
+            resultDiv.innerHTML = `<div class="alert alert-warning mb-0"><i class="bi bi-exclamation-triangle"></i> ${data.error}</div>`;
+        }
+    })
+    .catch(err => {
+        resetBrowserLoginUI('Error', 'bg-danger');
+        resultDiv.style.display = 'block';
+        resultDiv.innerHTML = `<div class="alert alert-danger mb-0">Network error: ${err.message}</div>`;
+    });
+}
+
+function cancelBrowserLogin() {
+    fetch('/api/token/browser-login/cancel', { method: 'POST' })
+        .finally(() => {
+            if (browserLoginPollInterval) clearInterval(browserLoginPollInterval);
+            resetBrowserLoginUI('Cancelled', 'bg-secondary');
+        });
+}
+
+function resetBrowserLoginUI(badgeText, badgeClass) {
+    const btn = document.getElementById('browser-login-btn');
+    const cancelBtn = document.getElementById('browser-login-cancel-btn');
+    const badge = document.getElementById('browser-login-badge');
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-box-arrow-in-right"></i> Open Browser &amp; Login';
+    cancelBtn.style.display = 'none';
+    badge.textContent = badgeText;
+    badge.className = `badge ${badgeClass}`;
+}
+
+function pollBrowserLoginStatus() {
+    fetch('/api/token/browser-login/status')
+        .then(res => res.json())
+        .then(data => {
+            const logDiv = document.getElementById('browser-login-log');
+            const resultDiv = document.getElementById('browser-login-result');
+            if (Array.isArray(data.progress)) {
+                logDiv.textContent = data.progress.join('\n');
+                logDiv.scrollTop = logDiv.scrollHeight;
+            }
+            if (!data.running) {
+                clearInterval(browserLoginPollInterval);
+                browserLoginPollInterval = null;
+                if (data.status === 'success') {
+                    resetBrowserLoginUI('Success', 'bg-success');
+                    resultDiv.style.display = 'block';
+                    const resumed = data.result && data.result.resumed_jobs ? ` Resumed ${data.result.resumed_jobs} paused job(s).` : '';
+                    resultDiv.innerHTML = `<div class="alert alert-success mb-0"><i class="bi bi-check-circle"></i> ${data.result.message}${resumed}</div>`;
+                    checkTokenStatus();
+                } else {
+                    resetBrowserLoginUI('Error', 'bg-danger');
+                    resultDiv.style.display = 'block';
+                    resultDiv.innerHTML = `<div class="alert alert-danger mb-0"><i class="bi bi-x-circle"></i> ${(data.result && data.result.error) || 'Browser login failed'}</div>`;
+                }
+            }
+        })
+        .catch(() => {});
+}
 
 function checkCaptchaConfig() {
     const el = document.getElementById('captcha-key-status');
@@ -616,6 +758,35 @@ document.getElementById('bearer-token').addEventListener('input', function(e) {
     }
 });
 
+function refreshSessionFromCookies() {
+    const btn = document.getElementById('refresh-session-btn');
+    const orig = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Refreshing...';
+
+    fetch('/api/token/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true })
+    })
+    .then(res => res.json())
+    .then(data => {
+        if (data.success) {
+            let msg = data.message || 'Session refreshed!';
+            if (data.resumed_jobs > 0) msg += ` Resumed ${data.resumed_jobs} paused job(s).`;
+            showNotification(msg, 'success');
+            checkTokenStatus();
+        } else {
+            showNotification('Refresh failed: ' + (data.error || 'Unknown error'), 'error');
+        }
+    })
+    .catch(err => showNotification('Network error: ' + err.message, 'error'))
+    .finally(() => {
+        btn.disabled = false;
+        btn.innerHTML = orig;
+    });
+}
+
 // handle token form submission
 document.getElementById('token-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -623,16 +794,15 @@ document.getElementById('token-form').addEventListener('submit', (e) => {
     const token = document.getElementById('bearer-token').value.trim();
     const cookies = document.getElementById('cookies').value.trim();
     
-    if (!token) {
-        showNotification('Please enter a token', 'error');
+    if (!token && !cookies) {
+        showNotification('Please paste a Copy-as-cURL, Cookie header, or Bearer token', 'error');
         return;
     }
     
-    // submit token and cookies
-    const payload = { token };
-    if (cookies) {
-        payload.cookies = cookies;
-    }
+    // submit token and/or cookies
+    const payload = {};
+    if (token) payload.token = token;
+    if (cookies) payload.cookies = cookies;
     
     fetch('/api/token/set', {
         method: 'POST',
@@ -644,37 +814,37 @@ document.getElementById('token-form').addEventListener('submit', (e) => {
     .then(res => res.json())
     .then(data => {
         if (data.success) {
-            let message = data.message || 'Token saved successfully!';
+            let message = data.message || 'Session saved successfully!';
             if (data.resumed_jobs && data.resumed_jobs > 0) {
                 message += ` ${data.resumed_jobs} paused job(s) resumed!`;
             }
             showNotification(message, 'success');
             
-            // Save to history
-            const hash = hashString(token);
-            const history = {
-                hash: hash,
-                date: new Date().toISOString()
-            };
-            localStorage.setItem('token_history', JSON.stringify(history));
-            
-            // Also save to recent list for orderbook
-            let listHistory = JSON.parse(localStorage.getItem('token_usage_history') || '[]');
-            listHistory = listHistory.filter(h => hashString(h.token) !== hash);
-            listHistory.unshift({
-                token: token,
-                preview: token.slice(-6),
-                date: new Date().toISOString()
-            });
-            if (listHistory.length > 5) listHistory.pop();
-            localStorage.setItem('token_usage_history', JSON.stringify(listHistory));
+            // Save to history if we have a token
+            const savedToken = token || (data.status && data.status.token) || '';
+            if (savedToken) {
+                const hash = hashString(savedToken);
+                localStorage.setItem('token_history', JSON.stringify({
+                    hash: hash,
+                    date: new Date().toISOString()
+                }));
+                let listHistory = JSON.parse(localStorage.getItem('token_usage_history') || '[]');
+                listHistory = listHistory.filter(h => hashString(h.token) !== hash);
+                listHistory.unshift({
+                    token: savedToken,
+                    preview: savedToken.slice(-6),
+                    date: new Date().toISOString()
+                });
+                if (listHistory.length > 5) listHistory.pop();
+                localStorage.setItem('token_usage_history', JSON.stringify(listHistory));
+            }
             
             // Clear inputs and refresh status
             document.getElementById('bearer-token').value = '';
             document.getElementById('cookies').value = '';
             checkTokenStatus();
         } else {
-            showNotification('Failed to save token: ' + data.error, 'error');
+            showNotification('Failed to save session: ' + data.error, 'error');
         }
     })
     .catch(err => {

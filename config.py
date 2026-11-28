@@ -29,8 +29,14 @@ LOGS_DIR.mkdir(exist_ok=True)
 CONFIG_DIR.mkdir(exist_ok=True)
 
 # Stockbit API config
-STOCKBIT_API_BASE = 'https://exodus.stockbit.com'
+# Stockbit migrated web auth to cookie-only mode on exodus.api.stockbit.com
+# (which accepts both HttpOnly session cookies and Authorization: Bearer headers).
+STOCKBIT_API_BASE = 'https://exodus.api.stockbit.com'
+STOCKBIT_LEGACY_API_BASE = 'https://exodus.stockbit.com'
 STOCKBIT_LOGIN_URL = 'https://stockbit.com/api/login/email'
+STOCKBIT_SESSION_URL = f'{STOCKBIT_API_BASE}/auth/v1/session'
+STOCKBIT_REFRESH_URL = f'{STOCKBIT_API_BASE}/login/refresh'
+STOCKBIT_WEBSOCKET_KEY_URL = f'{STOCKBIT_API_BASE}/auth/websocket/key'
 STOCKBIT_RUNNING_TRADE_URL = f'{STOCKBIT_API_BASE}/order-trade/running-trade'
 STOCKBIT_WEBSOCKET_URL = 'wss://wss-jkt.trading.stockbit.com/ws'
 
@@ -79,6 +85,7 @@ RATE_LIMIT_MAX_SECONDS = float(os.environ.get('RATE_LIMIT_MAX_SECONDS', '600'))
 
 # Token settings
 TOKEN_WARNING_THRESHOLD = 600  # seconds (10 minutes)
+TOKEN_REFRESH_BUFFER_SECONDS = 300  # proactively refresh via cookies when <5 min left
 
 # Logging
 LOG_FILE = LOGS_DIR / 'app.log'

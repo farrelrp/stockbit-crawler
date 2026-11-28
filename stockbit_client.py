@@ -110,7 +110,7 @@ class StockbitClient:
             'sort': 'DESC',
             'limit': limit,
             'order_by': 'RUNNING_TRADE_ORDER_BY_TIME',
-            'symbols[]': ticker,
+            'symbols': ticker,
             'date': date
         }
         if trade_number is not None:
@@ -118,7 +118,11 @@ class StockbitClient:
 
         headers = HEADERS_TEMPLATE.copy()
         headers['Authorization'] = f'Bearer {token}'
+        cookies = self.token_manager.get_cookies() if hasattr(self.token_manager, 'get_cookies') else None
+        if cookies:
+            headers['Cookie'] = cookies
 
+        refreshed_on_401 = False
         for attempt in range(retry_count):
             try:
                 response = requests.get(
@@ -129,10 +133,28 @@ class StockbitClient:
                 )
 
                 if response.status_code == 401:
+                    if (
+                        not refreshed_on_401
+                        and hasattr(self.token_manager, 'refresh_from_cookies')
+                        and cookies
+                    ):
+                        refreshed_on_401 = True
+                        refreshed = self.token_manager.refresh_from_cookies(force_rotate=True)
+                        if refreshed.get('success'):
+                            new_token = self.token_manager.get_valid_token(auto_refresh=False)
+                            new_cookies = self.token_manager.get_cookies()
+                            if new_token:
+                                headers['Authorization'] = f'Bearer {new_token}'
+                            if new_cookies:
+                                headers['Cookie'] = new_cookies
+                                cookies = new_cookies
+                            logger.info("Recovered from HTTP 401 via cookie session refresh; retrying request")
+                            continue
+
                     self.token_manager.mark_token_invalid()
                     return {
                         'success': False,
-                        'error': 'Token expired or invalid. Please enter a new token.',
+                        'error': 'Token expired or invalid. Please refresh session or enter new cookies/token.',
                         'status_code': 401,
                         'requires_login': True
                     }
