@@ -327,7 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
     checkCredentialsStatus();
     const cmdInput = document.getElementById('remote-browser-login-cmd');
     if (cmdInput) {
-        cmdInput.value = `node browser_login.js --server ${window.location.origin}`;
+        cmdInput.value = `python browser_login.py --server ${window.location.origin}`;
     }
 });
 
