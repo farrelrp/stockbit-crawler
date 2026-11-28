@@ -587,7 +587,14 @@ class BrowserLoginRunner:
             return True
         return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
 
-    def start(self, server_origin: str = '', timeout_sec: int = 300):
+    def _clear_profile(self):
+        """Forget the login browser's saved Google/Stockbit sign-in so another account can be used."""
+        import shutil
+        profile_dir = BASE_DIR / 'config_data' / 'browser_profile'
+        if profile_dir.exists():
+            shutil.rmtree(profile_dir)
+
+    def start(self, server_origin: str = '', timeout_sec: int = 300, switch_account: bool = False):
         with self._lock:
             if self._running:
                 return {'success': False, 'error': 'Browser login already in progress'}
@@ -604,9 +611,25 @@ class BrowserLoginRunner:
                     ),
                 }
 
+            if switch_account:
+                try:
+                    self._clear_profile()
+                except Exception as e:
+                    logger.error("Could not clear browser login profile: %s", e)
+                    return {
+                        'success': False,
+                        'error': (
+                            'Could not reset the login browser. Close any open login '
+                            f'browser window and try again. ({e})'
+                        ),
+                    }
+
             self._running = True
             self._status = 'starting'
-            self._progress = ['Starting interactive browser login...']
+            self._progress = [
+                'Signed out of the login browser. Starting fresh login...'
+                if switch_account else 'Starting interactive browser login...'
+            ]
             self._result = None
 
         thread = threading.Thread(
@@ -718,7 +741,11 @@ def api_token_browser_login():
     data = request.get_json(silent=True) or {}
     timeout_sec = int(data.get('timeout', 300))
     origin = request.host_url.rstrip('/')
-    result = browser_login_runner.start(server_origin=origin, timeout_sec=timeout_sec)
+    result = browser_login_runner.start(
+        server_origin=origin,
+        timeout_sec=timeout_sec,
+        switch_account=bool(data.get('switch_account')),
+    )
     status_code = 200 if result.get('success') else 400
     return jsonify(result), status_code
 
