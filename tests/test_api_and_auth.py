@@ -306,6 +306,33 @@ class TestCookieOnlyAuth(unittest.TestCase):
         self.assertTrue(body['headless'])
         self.assertIn('python browser_login.py --server', body['command'])
 
+    def test_browser_login_switch_account_clears_profile_before_starting(self):
+        import app as app_module
+        runner = app_module.browser_login_runner
+        client = app_module.app.test_client()
+        with patch.object(runner, '_has_display', return_value=True), \
+             patch.object(runner, '_clear_profile') as clear_mock, \
+             patch.object(runner, '_run') as run_mock:
+            resp = client.post('/api/token/browser-login', json={'switch_account': True})
+            self.assertEqual(resp.status_code, 200)
+            clear_mock.assert_called_once()
+            for _ in range(50):
+                if run_mock.called:
+                    break
+                __import__('time').sleep(0.02)
+            runner._running = False
+
+            clear_mock.reset_mock()
+            client.post('/api/token/browser-login', json={})
+            clear_mock.assert_not_called()
+            runner._running = False
+
+            clear_mock.side_effect = PermissionError('in use')
+            resp = client.post('/api/token/browser-login', json={'switch_account': True})
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn('Close any open login browser', resp.get_json()['error'])
+            self.assertFalse(runner._running)
+
     def test_browser_login_runner_saves_session_and_resumes_jobs(self):
         tm = MagicMock()
         tm.set_session.return_value = {'success': True, 'expires_at': '2026-11-29T00:00:00'}

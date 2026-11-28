@@ -85,6 +85,10 @@
                 <button class="btn btn-dark" id="browser-login-btn" onclick="startBrowserLogin()">
                     <i class="bi bi-box-arrow-in-right"></i> Open Browser &amp; Login
                 </button>
+                <button class="btn btn-outline-dark" id="browser-login-switch-btn" onclick="startBrowserLogin(true)"
+                        title="Forget the account remembered by the login browser and sign in with a different one">
+                    <i class="bi bi-person-x"></i> Switch Account
+                </button>
                 <button class="btn btn-outline-secondary" id="browser-login-cancel-btn" style="display:none;" onclick="cancelBrowserLogin()">
                     Cancel
                 </button>
@@ -280,8 +284,12 @@ document.addEventListener('DOMContentLoaded', () => {
 // ===== Interactive Browser Login =====
 let browserLoginPollInterval = null;
 
-function startBrowserLogin() {
+function startBrowserLogin(switchAccount = false) {
+    if (switchAccount && !confirm('Sign out of the login browser and log in with a different account?\n\nYour current session keeps working until the new login succeeds.')) {
+        return;
+    }
     const btn = document.getElementById('browser-login-btn');
+    document.getElementById('browser-login-switch-btn').disabled = true;
     const cancelBtn = document.getElementById('browser-login-cancel-btn');
     const badge = document.getElementById('browser-login-badge');
     const progressDiv = document.getElementById('browser-login-progress');
@@ -300,7 +308,7 @@ function startBrowserLogin() {
     fetch('/api/token/browser-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({})
+        body: JSON.stringify({ switch_account: switchAccount })
     })
     .then(res => res.json())
     .then(data => {
@@ -332,6 +340,7 @@ function resetBrowserLoginUI(badgeText, badgeClass) {
     const cancelBtn = document.getElementById('browser-login-cancel-btn');
     const badge = document.getElementById('browser-login-badge');
     btn.disabled = false;
+    document.getElementById('browser-login-switch-btn').disabled = false;
     btn.innerHTML = '<i class="bi bi-box-arrow-in-right"></i> Open Browser &amp; Login';
     cancelBtn.style.display = 'none';
     badge.textContent = badgeText;
