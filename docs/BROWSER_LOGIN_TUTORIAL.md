@@ -30,7 +30,7 @@ Once signed in, the app automatically renews your **24-hour** access token and r
   *(or `python3 app.py` if your Python environment is already activated)*
 
 Then open your browser and go to:
-**`http://localhost:5000/settings`**
+**`http://localhost:5151/settings`**
 
 ---
 
@@ -79,5 +79,5 @@ Back on **Settings → Current Session Details**, you'll see both your **Bearer 
 - **Only need to re-login if the laptop was off for more than 7 days** (or if you manually logged out of Stockbit) — just click **Open Browser & Login** again.
 - **Want to run browser login directly from Terminal / PowerShell?**
   ```bash
-  node browser_login.js --server http://localhost:5000
+  node browser_login.js --server http://localhost:5151
   ```

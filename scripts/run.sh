@@ -1,6 +1,9 @@
 #!/bin/bash
 # Quick start script for Stockbit Running Trade Scraper
 
+# Always run from the repository root (parent of scripts/)
+cd "$(dirname "$0")/.." || exit 1
+
 echo "======================================"
 echo "Stockbit Running Trade Scraper"
 echo "✨ Now with Selenium Automation!"
