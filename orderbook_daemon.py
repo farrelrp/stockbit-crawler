@@ -518,9 +518,21 @@ class OrderbookDaemon:
             self._set_state(DaemonState.WAITING_MARKET)
         return {'success': True, 'state': self.state.value}
 
-    def set_token_and_reconnect(self, token: str, cookies: str = None) -> Dict:
-        """Set new token/cookies and reconnect the stream"""
-        result = self.token_manager.set_token(token, cookies)
+    def set_token_and_reconnect(
+        self,
+        token: str = None,
+        cookies: str = None,
+        raw_input: str = None,
+    ) -> Dict:
+        """Set new session (token, cookies, or Copy-as-cURL) and reconnect the stream."""
+        if hasattr(self.token_manager, 'set_session'):
+            result = self.token_manager.set_session(
+                token=token,
+                cookies=cookies,
+                raw_input=raw_input,
+            )
+        else:
+            result = self.token_manager.set_token(token, cookies)
         if not result.get('success'):
             return result
 

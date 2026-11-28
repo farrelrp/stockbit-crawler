@@ -23,10 +23,13 @@ class SafeRotatingFileHandler(RotatingFileHandler):
 from datetime import datetime, timedelta
 from pathlib import Path
 import json
+import os
+import sys
+import threading
 import time
 
 from config import (
-    SECRET_KEY, DEBUG, LOG_FILE, LOG_MAX_BYTES, LOG_BACKUP_COUNT,
+    BASE_DIR, SECRET_KEY, DEBUG, LOG_FILE, LOG_MAX_BYTES, LOG_BACKUP_COUNT,
     LOG_MEMORY_LINES, DEFAULT_DELAY_SECONDS, DEFAULT_LIMIT, ORDERBOOK_DIR,
     ORDERBOOK_WATCHLIST_FILE, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID,
     TELEGRAM_HEARTBEAT_MINUTES, AUTO_START_DAEMON
@@ -363,27 +366,37 @@ def api_token_status():
 
 @app.route('/api/token/set', methods=['POST'])
 def api_token_set():
-    """Manually set Bearer token and optionally cookies"""
+    """Set session from Copy-as-cURL, Cookie header, or Bearer token."""
     data = request.get_json() or {}
-    token = data.get('token', '').strip()
-    cookies = data.get('cookies', '').strip()  # Optional cookies
-    
-    if not token:
+    token = (data.get('token') or '').strip()
+    cookies = (data.get('cookies') or '').strip()
+    raw_input = (data.get('raw_input') or '').strip()
+
+    if not token and not cookies and not raw_input:
         return jsonify({
             'success': False,
-            'error': 'Token required'
+            'error': 'Provide a Cookie header, Copy as cURL snippet, or Bearer token'
         })
-    
-    logger.info("Manual token set requested" + (" (with cookies)" if cookies else ""))
-    
-    result = token_manager.set_token(token, cookies if cookies else None)
-    
+
+    logger.info(
+        "Manual session update requested (token=%s, cookies=%s, raw_input=%s)",
+        bool(token),
+        bool(cookies),
+        bool(raw_input),
+    )
+
+    result = token_manager.set_session(
+        token=token or None,
+        cookies=cookies or None,
+        raw_input=raw_input or None,
+    )
+
     if result.get('success'):
-        logger.info("Token set successfully")
-        
+        logger.info("Session updated successfully")
+
         # auto-resume any paused jobs
         resumed = job_manager.auto_resume_paused_jobs()
-        
+
         return jsonify({
             'success': True,
             'message': result.get('message'),
@@ -391,8 +404,26 @@ def api_token_set():
             'resumed_jobs': resumed
         })
     else:
-        logger.error(f"Failed to set token: {result.get('error')}")
+        logger.error(f"Failed to set session: {result.get('error')}")
         return jsonify(result)
+
+
+@app.route('/api/token/refresh', methods=['POST'])
+def api_token_refresh():
+    """Refresh access JWT from stored HttpOnly session cookies."""
+    data = request.get_json(silent=True) or {}
+    force_rotate = bool(data.get('force', True))
+    result = token_manager.refresh_from_cookies(force_rotate=force_rotate)
+    if result.get('success'):
+        resumed = job_manager.auto_resume_paused_jobs()
+        return jsonify({
+            'success': True,
+            'message': result.get('message'),
+            'method': result.get('method'),
+            'status': token_manager.get_status(),
+            'resumed_jobs': resumed,
+        })
+    return jsonify(result), 400
 
 # --- Auto Login ---
 auto_auth_instance = None
@@ -416,16 +447,43 @@ def _get_auto_auth():
 
 
 def _trigger_job_auto_refresh(job_id: str, ticker: str, date: str):
-    """Single-flight automatic refresh for paused jobs."""
+    """
+    Single-flight automatic refresh for paused jobs.
+
+    1. First tries cookie-based refresh (POST /login/refresh) — instant, free,
+       no 2Captcha, and works for Google-login accounts.
+    2. Falls back to AutoAuth (email + password + 2Captcha) if cookies are
+       missing or expired and saved credentials exist.
+    """
+    if token_manager.get_cookies():
+        cookie_res = token_manager.refresh_from_cookies(force_rotate=True)
+        if cookie_res.get('success'):
+            resumed = job_manager.auto_resume_paused_jobs()
+            logger.info(
+                "Auto-refreshed token via session cookies for job %s (%s %s); resumed %d job(s)",
+                job_id,
+                ticker,
+                date,
+                resumed,
+            )
+            return {'success': True, 'method': cookie_res.get('method'), 'resumed_jobs': resumed}
+        logger.warning(
+            "Cookie auto-refresh failed for job %s (%s %s): %s — falling back to credentials",
+            job_id,
+            ticker,
+            date,
+            cookie_res.get('error'),
+        )
+
     creds = credentials_manager.get_credentials()
     if not creds:
         logger.warning(
-            "Auto-refresh requested for job %s (%s %s) but no saved credentials are available",
+            "Auto-refresh requested for job %s (%s %s) but no valid cookies or saved credentials are available",
             job_id,
             ticker,
             date,
         )
-        return {'success': False, 'error': 'No saved credentials'}
+        return {'success': False, 'error': 'Cookie refresh failed and no saved credentials'}
     auto_auth = _get_auto_auth()
     result = auto_auth.start_login(
         email=creds['email'],
@@ -486,6 +544,195 @@ def api_token_auto_login_config():
         'has_captcha_key': has_key,
         'captcha_key_masked': masked,
     })
+
+
+# --- Interactive Browser Login (No 2Captcha, auto-installs Playwright) ---
+class BrowserLoginRunner:
+    """Runs browser_login.js in a background thread and saves captured cookies + JWT."""
+
+    def __init__(self, token_manager, on_login_success=None):
+        self.token_manager = token_manager
+        self.on_login_success = on_login_success
+        self._lock = threading.Lock()
+        self._running = False
+        self._status = 'idle'
+        self._progress = []
+        self._result = None
+        self._proc = None
+
+    def get_status(self):
+        return {
+            'running': self._running,
+            'status': self._status,
+            'progress': self._progress.copy(),
+            'result': self._result,
+        }
+
+    def cancel(self):
+        with self._lock:
+            proc = self._proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            self._status = 'cancelled'
+            self._running = False
+            self._result = {'success': False, 'error': 'Browser login cancelled'}
+            return {'success': True, 'message': 'Browser login cancelled'}
+        return {'success': False, 'error': 'No browser login in progress'}
+
+    def _has_display(self) -> bool:
+        if os.name == 'nt' or sys.platform == 'darwin':
+            return True
+        return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+
+    def start(self, server_origin: str = '', timeout_sec: int = 300):
+        with self._lock:
+            if self._running:
+                return {'success': False, 'error': 'Browser login already in progress'}
+
+            if not self._has_display():
+                cmd = f"node browser_login.js --server {server_origin or 'http://<this-server>:5000'}"
+                return {
+                    'success': False,
+                    'headless': True,
+                    'command': cmd,
+                    'error': (
+                        'This server is headless (no GUI display). '
+                        f'Run on your laptop/PC instead: {cmd}'
+                    ),
+                }
+
+            self._running = True
+            self._status = 'starting'
+            self._progress = ['Starting interactive browser login...']
+            self._result = None
+
+        thread = threading.Thread(
+            target=self._run,
+            args=(timeout_sec,),
+            daemon=True,
+            name='browser-login',
+        )
+        thread.start()
+        return {
+            'success': True,
+            'message': 'Browser login started. Complete sign-in in the browser window.',
+        }
+
+    def _run(self, timeout_sec: int):
+        import subprocess
+        script_path = str(BASE_DIR / 'browser_login.js')
+        cmd = ['node', script_path, '--json', '--timeout', str(timeout_sec)]
+        stdout_chunks = []
+        try:
+            self._status = 'waiting_for_login'
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(BASE_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            with self._lock:
+                self._proc = proc
+
+            def _drain_stderr():
+                for line in proc.stderr:
+                    line = line.strip()
+                    if line:
+                        self._progress.append(line)
+                        logger.info("[BrowserLogin] %s", line)
+
+            err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+            err_thread.start()
+
+            stdout_data = proc.stdout.read()
+            proc.wait(timeout=timeout_sec + 30)
+            err_thread.join(timeout=2)
+
+            if self._status == 'cancelled':
+                return
+
+            parsed = None
+            for line in reversed((stdout_data or '').splitlines()):
+                line = line.strip()
+                if line.startswith('{') and line.endswith('}'):
+                    try:
+                        parsed = json.loads(line)
+                        break
+                    except Exception:
+                        pass
+
+            if not parsed or not parsed.get('success'):
+                err = (parsed or {}).get('error') or f'Browser login exited with code {proc.returncode}'
+                self._status = 'error'
+                self._result = {'success': False, 'error': err}
+                return
+
+            token = parsed.get('bearer_token')
+            cookies = parsed.get('cookies')
+            save_res = self.token_manager.set_session(token=token, cookies=cookies)
+            if not save_res.get('success'):
+                self._status = 'error'
+                self._result = {'success': False, 'error': save_res.get('error', 'Failed to save session')}
+                return
+
+            resumed = 0
+            if self.on_login_success:
+                try:
+                    resumed = int(self.on_login_success() or 0)
+                except Exception as e:
+                    logger.error("BrowserLogin success callback failed: %s", e)
+
+            self._status = 'success'
+            self._result = {
+                'success': True,
+                'message': 'Browser login successful! Cookies & token saved.',
+                'has_cookies': bool(cookies),
+                'expires_at': save_res.get('expires_at'),
+                'resumed_jobs': resumed,
+            }
+            self._progress.append('Session saved! Auto-refresh is now active.')
+        except Exception as e:
+            self._status = 'error'
+            self._result = {'success': False, 'error': str(e)}
+            self._progress.append(f'Error: {e}')
+            logger.error("Browser login failed: %s", e, exc_info=True)
+        finally:
+            with self._lock:
+                self._proc = None
+                self._running = False
+
+
+browser_login_runner = BrowserLoginRunner(
+    token_manager,
+    on_login_success=_on_auto_login_success,
+)
+
+
+@app.route('/api/token/browser-login', methods=['POST'])
+def api_token_browser_login():
+    """Launch interactive Playwright browser login (no 2Captcha)."""
+    data = request.get_json(silent=True) or {}
+    timeout_sec = int(data.get('timeout', 300))
+    origin = request.host_url.rstrip('/')
+    result = browser_login_runner.start(server_origin=origin, timeout_sec=timeout_sec)
+    status_code = 200 if result.get('success') else 400
+    return jsonify(result), status_code
+
+
+@app.route('/api/token/browser-login/status', methods=['GET'])
+def api_token_browser_login_status():
+    """Get interactive browser login progress and result."""
+    return jsonify(browser_login_runner.get_status())
+
+
+@app.route('/api/token/browser-login/cancel', methods=['POST'])
+def api_token_browser_login_cancel():
+    """Cancel an in-progress interactive browser login."""
+    return jsonify(browser_login_runner.cancel())
 
 # --- Jobs ---
 
@@ -825,15 +1072,20 @@ def api_orderbook_daemon_resume():
 
 @app.route('/api/orderbook/daemon/reconnect', methods=['POST'])
 def api_orderbook_daemon_reconnect():
-    """Set token/cookies and reconnect the stream"""
+    """Set token/cookies (or Copy-as-cURL) and reconnect the stream"""
     data = request.get_json() or {}
-    token = data.get('token', '').strip()
-    cookies = data.get('cookies', '').strip()
-    
-    if not token:
-        return jsonify({'success': False, 'error': 'Token required'}), 400
-    
-    result = orderbook_daemon.set_token_and_reconnect(token, cookies if cookies else None)
+    token = (data.get('token') or '').strip()
+    cookies = (data.get('cookies') or '').strip()
+    raw_input = (data.get('raw_input') or '').strip()
+
+    if not token and not cookies and not raw_input:
+        return jsonify({'success': False, 'error': 'Cookie, cURL, or Token required'}), 400
+
+    result = orderbook_daemon.set_token_and_reconnect(
+        token=token or None,
+        cookies=cookies or None,
+        raw_input=raw_input or None,
+    )
     return jsonify(result)
 
 @app.route('/api/orderbook/daemon/recap', methods=['GET'])

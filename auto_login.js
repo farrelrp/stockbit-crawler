@@ -168,46 +168,45 @@ async function doLogin(config) {
   // --- Network interception for Bearer token ---
   page.on('request', (request) => {
     const url = request.url();
-    if (url.includes('exodus.stockbit.com')) {
+    if (url.includes('exodus.stockbit.com') || url.includes('exodus.api.stockbit.com')) {
       const auth = request.headers()['authorization'] || '';
       if (auth.startsWith('Bearer ') && auth.length > 60) {
         bearer_token = auth.substring(7);
         log(`✅ Captured Bearer token from API request (${bearer_token.length} chars)`);
       }
     }
-    if (url.includes('ws3.stockbit.com')) {
-      const cookie = request.headers()['cookie'] || '';
-      if (cookie.includes('G_ENABLED_IDPS=')) {
-        ws_cookie = cookie.substring(cookie.indexOf('G_ENABLED_IDPS='));
-        log('✅ Captured WS cookie from request');
-      }
-    }
   });
 
-  // Capture token from login API response
+  // Capture token from login / session / refresh API responses
   page.on('response', async (response) => {
     const url = response.url();
-    if (url.includes('/api/login') || url.includes('/api/auth')) {
+    if (
+      url.includes('/api/login') ||
+      url.includes('/api/auth') ||
+      url.includes('/auth/v1/session') ||
+      url.includes('/login/refresh')
+    ) {
       try {
         const status = response.status();
         if (status === 200) {
           const body = await response.json().catch(() => null);
           if (body) {
-            log(`📨 Login API response (${status}): ${JSON.stringify(body).substring(0, 500)}`);
+            log(`📨 Auth API response (${status}) from ${url}: ${JSON.stringify(body).substring(0, 300)}`);
             const token =
               body?.data?.access_token ||
+              body?.data?.access?.token ||
               body?.data?.token ||
               body?.access_token ||
               body?.token ||
               body?.data?.user?.access_token;
             if (token && token.length > 50) {
               bearer_token = token;
-              log(`✅ Bearer token extracted from login response! (${bearer_token.length} chars)`);
+              log(`✅ Bearer token extracted from auth response! (${bearer_token.length} chars)`);
             }
           }
         } else {
           const text = await response.text().catch(() => '');
-          log(`⚠️ Login API response (${status}): ${text.substring(0, 500)}`);
+          log(`⚠️ Auth API response (${status}): ${text.substring(0, 500)}`);
         }
       } catch (e) { /* ignore parse errors */ }
     }
@@ -475,38 +474,49 @@ async function doLogin(config) {
       }
     }
 
-    // If no token yet but we're logged in, navigate to trigger API calls
+    // If no token yet but we're logged in (cookie-only mode), bootstrap JWT from /auth/v1/session
     if (!bearer_token) {
       const url = page.url();
       if (!url.includes('/login')) {
-        log('No token yet, navigating to /stream to trigger API calls...');
+        log('No Bearer token yet (cookie-only mode), bootstrapping via /auth/v1/session...');
         try {
-          await page.goto('https://stockbit.com/stream', {
-            waitUntil: 'networkidle',
-            timeout: 15000,
+          const sessToken = await page.evaluate(async () => {
+            try {
+              const r = await fetch('https://exodus.api.stockbit.com/auth/v1/session', { credentials: 'include' });
+              if (!r.ok) return null;
+              const d = await r.json();
+              return d?.data?.access_token || d?.access_token || null;
+            } catch {
+              return null;
+            }
           });
-          await page.waitForTimeout(5000);
+          if (sessToken && sessToken.length > 50) {
+            bearer_token = sessToken;
+            log(`✅ Bootstrapped Bearer token from /auth/v1/session (${bearer_token.length} chars)`);
+          }
         } catch (e) {
-          log(`Navigation warning: ${e.message}`);
+          log(`Session bootstrap warning: ${e.message}`);
         }
       }
     }
 
     // =================================================================
-    // STEP 8: Extract cookies
+    // STEP 8: Extract ALL cookies (including HttpOnly session/refresh cookies)
     // =================================================================
-    if (!ws_cookie) {
-      log('Extracting cookies...');
-      const finalCookies = await context.cookies();
-
-      const gCookie = finalCookies.find((c) => c.name === 'G_ENABLED_IDPS');
-      if (gCookie) {
-        ws_cookie = `G_ENABLED_IDPS=${gCookie.value}`;
-        log('✅ Found G_ENABLED_IDPS cookie');
-      } else if (finalCookies.length > 0) {
-        ws_cookie = finalCookies.map((c) => `${c.name}=${c.value}`).join('; ');
-        log(`⚠️ G_ENABLED_IDPS not found, using all ${finalCookies.length} cookies`);
+    log('Extracting all browser cookies (including HttpOnly)...');
+    const finalCookies = await context.cookies([
+      'https://stockbit.com',
+      'https://exodus.api.stockbit.com',
+    ]);
+    if (finalCookies.length > 0) {
+      const seen = new Map();
+      for (const c of finalCookies) {
+        seen.set(c.name, c.value);
       }
+      ws_cookie = Array.from(seen.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+      log(`✅ Extracted ${seen.size} cookie(s) (${ws_cookie.length} chars)`);
     }
 
     // Remove route

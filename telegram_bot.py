@@ -104,6 +104,8 @@ class TelegramBot:
         self.app.add_handler(CommandHandler("pause", self._cmd_pause))
         self.app.add_handler(CommandHandler("resume", self._cmd_resume))
         self.app.add_handler(CommandHandler("settoken", self._cmd_set_token))
+        self.app.add_handler(CommandHandler("setcookie", self._cmd_set_token))
+        self.app.add_handler(CommandHandler("refresh", self._cmd_refresh_session))
         self.app.add_handler(CommandHandler("recap", self._cmd_recap))
         self.app.add_handler(CommandHandler("heartbeat", self._cmd_heartbeat))
         self.app.add_handler(CommandHandler("setheartbeat", self._cmd_set_heartbeat))
@@ -478,17 +480,23 @@ class TelegramBot:
         )
 
     async def _cmd_set_token(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        if not context.args:
+        raw_text = (update.message.text or '').strip() if update.message else ''
+        # Strip the leading /settoken or /setcookie command while preserving spaces/newlines
+        parts = raw_text.split(None, 1)
+        payload = parts[1].strip() if len(parts) > 1 else ''
+
+        if not payload:
             await update.message.reply_text(
-                "*Set Token*\n\n"
-                "Usage: `/settoken <bearer_token>`\n\n"
+                "*Set Stockbit Session*\n\n"
+                "Usage: `/setcookie <Copy as cURL or Cookie header>`\n"
+                "(or `/settoken <bearer_token>`)\n\n"
+                "Tip: In Chrome DevTools → Network, right-click any `exodus.api.stockbit.com` request → *Copy as cURL*, paste here. "
                 "Delete your message after sending for security.",
                 parse_mode="Markdown"
             )
             return
 
-        bearer_token = context.args[0]
-        result = self.daemon.set_token_and_reconnect(bearer_token)
+        result = self.daemon.set_token_and_reconnect(raw_input=payload)
 
         if result.get('success'):
             resumed = 0
@@ -496,12 +504,30 @@ class TelegramBot:
                 resumed = self.job_manager.auto_resume_paused_jobs()
             extra = f"\n\nResumed *{resumed}* paused job(s)." if resumed else ""
             await update.message.reply_text(
-                f"*Token Updated*\n\n{result.get('message', '')}{extra}",
+                f"*Session Updated*\n\n{result.get('message', '')}{extra}",
                 parse_mode="Markdown"
             )
         else:
             await update.message.reply_text(
                 f"*Error*\n\n{result.get('error', 'Unknown error')}",
+                parse_mode="Markdown"
+            )
+
+    async def _cmd_refresh_session(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        result = self.daemon.token_manager.refresh_from_cookies(force_rotate=True)
+        if result.get('success'):
+            resumed = 0
+            if self.job_manager:
+                resumed = self.job_manager.auto_resume_paused_jobs()
+            extra = f"\nResumed *{resumed}* paused job(s)." if resumed else ""
+            await update.message.reply_text(
+                f"*Session Refreshed*\n\n{result.get('message', '')}{extra}",
+                parse_mode="Markdown"
+            )
+        else:
+            await update.message.reply_text(
+                f"*Refresh Failed*\n\n{result.get('error', 'Unknown error')}\n\n"
+                "Use `/setcookie <Copy as cURL or Cookie header>` to re-authenticate.",
                 parse_mode="Markdown"
             )
 

@@ -21,6 +21,8 @@ from config import (
     TWOCAPTCHA_API_KEY,
     RECAPTCHA_SITE_KEY,
     STOCKBIT_LOGIN_URL,
+    STOCKBIT_SESSION_URL,
+    STOCKBIT_REFRESH_URL,
     LOGIN_HEADERS,
 )
 
@@ -160,10 +162,54 @@ class AutoAuth:
             text = resp.text[:500]
             raise Exception(f"Login failed (HTTP {resp.status_code}): {text}")
 
-        # keep cookies from the authenticated session
+        # keep cookies from the authenticated session (including HttpOnly cookies)
         self._session_cookies = "; ".join(f"{k}={v}" for k, v in session.cookies.items())
 
-        return resp.json()
+        login_data = resp.json()
+
+        # In Stockbit's cookie-only mode, /api/login/email sets HttpOnly cookies
+        # and may omit access_token from the JSON body. Bootstrap it via /auth/v1/session.
+        token = (
+            login_data.get("data", {}).get("access_token")
+            or login_data.get("data", {}).get("token")
+            or login_data.get("access_token")
+            or login_data.get("token")
+            or login_data.get("data", {}).get("user", {}).get("access_token")
+        )
+        if not token or len(token) < 50:
+            self._log("No JWT in login body (cookie-only mode); bootstrapping via /auth/v1/session...")
+            try:
+                sess_resp = session.get(STOCKBIT_SESSION_URL, timeout=15)
+                if sess_resp.status_code == 200:
+                    sess_data = sess_resp.json()
+                    boot_token = (
+                        sess_data.get("data", {}).get("access_token")
+                        or sess_data.get("access_token")
+                    )
+                    if boot_token and len(boot_token) >= 50:
+                        login_data.setdefault("data", {})["access_token"] = boot_token
+                        self._log("Bootstrapped Bearer JWT from /auth/v1/session")
+            except Exception as e:
+                self._log(f"Session bootstrap warning: {e}")
+
+            if not login_data.get("data", {}).get("access_token"):
+                try:
+                    ref_resp = session.post(STOCKBIT_REFRESH_URL, timeout=15)
+                    if ref_resp.status_code == 200:
+                        ref_data = ref_resp.json()
+                        ref_token = (
+                            ref_data.get("data", {}).get("access", {}).get("token")
+                            or ref_data.get("data", {}).get("access_token")
+                        )
+                        if ref_token and len(ref_token) >= 50:
+                            login_data.setdefault("data", {})["access_token"] = ref_token
+                            self._log("Bootstrapped Bearer JWT from /login/refresh")
+                except Exception as e:
+                    self._log(f"Refresh fallback warning: {e}")
+
+            self._session_cookies = "; ".join(f"{k}={v}" for k, v in session.cookies.items())
+
+        return login_data
 
     # ---- Main flow ----
 

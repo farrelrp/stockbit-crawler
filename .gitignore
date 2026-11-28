@@ -57,4 +57,5 @@ Thumbs.db
 chromedriver
 geckodriver
 *.png
+!docs/images/*.png
 screenshots/

@@ -4,7 +4,8 @@
   "private": true,
   "description": "Auto-login script using playwright-extra with stealth plugin and 2Captcha API",
   "scripts": {
-    "login": "node auto_login.js"
+    "login": "node auto_login.js",
+    "browser-login": "node browser_login.js"
   },
   "dependencies": {
     "playwright-extra": "^4.3.6",
