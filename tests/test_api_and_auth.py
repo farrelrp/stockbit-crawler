@@ -199,6 +199,17 @@ class TestCookieOnlyAuth(unittest.TestCase):
         self.assertFalse(res['success'])
         self.assertIn('UnicodeEncodeError', res['error'])
 
+    def test_client_error_includes_server_message(self):
+        tm = MagicMock()
+        tm.get_valid_token.return_value = _make_jwt()
+        tm.get_cookies.return_value = None
+        resp = MagicMock(status_code=402, text='{"message":"Upgrade required"}')
+        resp.json.return_value = {'message': 'Upgrade required', 'error_type': 'PAYMENT_REQUIRED'}
+        with patch('stockbit_client.requests.get', return_value=resp):
+            res = StockbitClient(tm)._fetch_page('PACK', '2026-11-24')
+        self.assertFalse(res['success'])
+        self.assertEqual(res['error'], 'Client error: 402 — Upgrade required')
+
     def test_refresh_reuses_token_another_worker_already_rotated(self):
         stale = _make_jwt(uid=1, exp_offset=3600)
         current = _make_jwt(uid=2, exp_offset=7200)

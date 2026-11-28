@@ -185,9 +185,19 @@ class StockbitClient:
                     }
 
                 if 400 <= response.status_code < 500:
+                    # Show Stockbit's own explanation (e.g. a 402 paywall message)
+                    # on the task row instead of a bare status code.
+                    server_message = ''
+                    try:
+                        body = response.json()
+                        if isinstance(body, dict):
+                            server_message = str(body.get('message') or body.get('error_type') or '')
+                    except Exception:
+                        server_message = (response.text or '').strip()
+                    detail = f' — {server_message[:200]}' if server_message else ''
                     return {
                         'success': False,
-                        'error': f'Client error: {response.status_code}',
+                        'error': f'Client error: {response.status_code}{detail}',
                         'status_code': response.status_code,
                         'response_text': response.text[:500]
                     }
