@@ -64,19 +64,19 @@
         </div>
     </div>
 
-    <!-- Interactive Browser Login (No 2Captcha, Works with Google) -->
+    <!-- Interactive Browser Login (Works with Google & Email) -->
     <div class="card mb-4 shadow-sm" id="browser-login-card">
         <div class="card-header bg-dark text-white">
             <div class="d-flex justify-content-between align-items-center">
-                <h5 class="mb-0"><i class="bi bi-window"></i> Browser Login (Recommended — No 2Captcha)</h5>
+                <h5 class="mb-0"><i class="bi bi-window"></i> Browser Login</h5>
                 <span class="badge bg-light text-dark" id="browser-login-badge">Ready</span>
             </div>
         </div>
         <div class="card-body">
             <p class="text-muted mb-3">
                 Opens a real browser window at Stockbit so you can log in normally (Google or email).
-                Once logged in, all <code>HttpOnly</code> session/refresh cookies and the 24h JWT are captured automatically — no DevTools and no 2Captcha needed.
-                Auto-installs Playwright if missing.
+                Once logged in, all <code>HttpOnly</code> session/refresh cookies and the 24h JWT are captured automatically — no DevTools needed.
+                Auto-installs Playwright on first run.
             </p>
 
             <div id="browser-login-result" style="display:none;" class="mb-3"></div>
@@ -107,58 +107,6 @@
                 <div id="browser-login-log"
                      class="bg-dark text-info font-monospace p-3 rounded"
                      style="max-height: 180px; overflow-y: auto; font-size: 0.85em;">
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Auto Login -->
-    <div class="card mb-4 shadow-sm" id="auto-login-card">
-        <div class="card-header bg-success text-white">
-            <div class="d-flex justify-content-between align-items-center">
-                <h5 class="mb-0"><i class="bi bi-robot"></i> Auto Login</h5>
-                <span class="badge bg-light text-dark" id="auto-login-badge">Ready</span>
-            </div>
-        </div>
-        <div class="card-body">
-            <p class="text-muted mb-3">
-                Solves reCAPTCHA v3 via 2Captcha API, then POSTs to Stockbit login endpoint.
-                No browser needed — pure server-side HTTP calls (~30s).
-                <br><small id="captcha-key-status"><i class="bi bi-hourglass-split"></i> Checking 2Captcha API key...</small>
-            </p>
-
-            <div id="auto-login-result" style="display:none;" class="mb-3"></div>
-
-            <div class="row g-2 mb-3">
-                <div class="col-md-5">
-                    <input type="email" class="form-control" id="auto-login-email" placeholder="Stockbit email">
-                </div>
-                <div class="col-md-5">
-                    <input type="password" class="form-control" id="auto-login-password" placeholder="Password">
-                </div>
-                <div class="col-md-2 d-grid">
-                    <button class="btn btn-success" id="auto-login-btn" onclick="startAutoLogin()">
-                        <i class="bi bi-play-circle"></i> Login
-                    </button>
-                </div>
-            </div>
-
-            <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
-                <button class="btn btn-outline-primary btn-sm" type="button" onclick="saveCredentials()">
-                    <i class="bi bi-save"></i> Save Credentials
-                </button>
-                <button class="btn btn-outline-danger btn-sm" type="button" onclick="clearCredentials()">
-                    <i class="bi bi-trash"></i> Clear Saved Credentials
-                </button>
-                <small id="saved-credentials-status" class="text-muted">Checking saved credentials...</small>
-            </div>
-
-            <!-- Progress Log -->
-            <div id="auto-login-progress" style="display:none;">
-                <h6 class="text-muted"><i class="bi bi-terminal"></i> Progress</h6>
-                <div id="auto-login-log" 
-                     class="bg-dark text-success font-monospace p-3 rounded" 
-                     style="max-height: 200px; overflow-y: auto; font-size: 0.85em;">
                 </div>
             </div>
         </div>
@@ -323,8 +271,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     checkTokenStatus();
     loadDefaults();
-    checkCaptchaConfig();
-    checkCredentialsStatus();
     const cmdInput = document.getElementById('remote-browser-login-cmd');
     if (cmdInput) {
         cmdInput.value = `python browser_login.py --server ${window.location.origin}`;
@@ -419,198 +365,6 @@ function pollBrowserLoginStatus() {
             }
         })
         .catch(() => {});
-}
-
-function checkCaptchaConfig() {
-    const el = document.getElementById('captcha-key-status');
-    fetch('/api/token/auto-login/config')
-        .then(res => res.json())
-        .then(data => {
-            if (data.has_captcha_key) {
-                el.innerHTML = `<span class="text-success"><i class="bi bi-check-circle-fill"></i> 2Captcha API key loaded (${data.captcha_key_masked})</span>`;
-            } else {
-                el.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle-fill"></i> 2Captcha API key not found — add <code>TWOCAPTCHA_API_KEY</code> to .env</span>`;
-            }
-        })
-        .catch(() => {
-            el.innerHTML = `<span class="text-warning"><i class="bi bi-exclamation-triangle"></i> Could not check 2Captcha config</span>`;
-        });
-}
-
-// ===== Auto Login =====
-let autoLoginPollInterval = null;
-
-function startAutoLogin() {
-    const btn = document.getElementById('auto-login-btn');
-    const badge = document.getElementById('auto-login-badge');
-    const progressDiv = document.getElementById('auto-login-progress');
-    const logDiv = document.getElementById('auto-login-log');
-    const resultDiv = document.getElementById('auto-login-result');
-    const email = document.getElementById('auto-login-email').value.trim();
-    const password = document.getElementById('auto-login-password').value;
-
-    if (!email || !password) {
-        resultDiv.style.display = 'block';
-        resultDiv.innerHTML = '<div class="alert alert-warning">Enter email and password first.</div>';
-        return;
-    }
-
-    // Reset UI
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Running...';
-    badge.textContent = 'Running';
-    badge.className = 'badge bg-warning text-dark';
-    progressDiv.style.display = 'block';
-    logDiv.innerHTML = '';
-    resultDiv.style.display = 'none';
-
-    fetch('/api/token/auto-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-    })
-    .then(res => res.json())
-    .then(data => {
-        if (data.success) {
-            // Start polling for status
-            autoLoginPollInterval = setInterval(pollAutoLoginStatus, 1000);
-        } else {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="bi bi-play-circle"></i> Login';
-                badge.textContent = 'Error';
-                badge.className = 'badge bg-danger';
-                resultDiv.style.display = 'block';
-                resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle"></i> ${data.error}</div>`;
-        }
-    })
-    .catch(err => {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-play-circle"></i> Login';
-        badge.textContent = 'Error';
-        badge.className = 'badge bg-danger';
-        resultDiv.style.display = 'block';
-        resultDiv.innerHTML = `<div class="alert alert-danger"><i class="bi bi-x-circle"></i> Network error: ${err.message}</div>`;
-    });
-}
-
-function pollAutoLoginStatus() {
-    fetch('/api/token/auto-login/status')
-        .then(res => res.json())
-        .then(data => {
-            const logDiv = document.getElementById('auto-login-log');
-            const badge = document.getElementById('auto-login-badge');
-            const btn = document.getElementById('auto-login-btn');
-            const resultDiv = document.getElementById('auto-login-result');
-
-            // Update progress log
-            logDiv.innerHTML = data.progress.map(p => `<div>→ ${p}</div>`).join('');
-            logDiv.scrollTop = logDiv.scrollHeight;
-
-            const statusLabels = {
-                'starting': '🚀 Starting...',
-                'submitting_captcha': '📡 Submitting to 2Captcha v3...',
-                'waiting_captcha_solution': '⏳ Waiting for solver (~30s)...',
-                'captcha_solved': '✅ Captcha Solved!',
-                'posting_login': '📤 Sending Login Request...',
-                'processing_login_response': '📨 Processing Response...',
-                'setting_token': '💾 Saving Token...',
-                'success': '✅ Success',
-                'error': '❌ Error',
-                'idle': 'Ready'
-            };
-            badge.textContent = statusLabels[data.status] || data.status;
-
-            // Check if done
-            if (!data.running && data.result) {
-                clearInterval(autoLoginPollInterval);
-                autoLoginPollInterval = null;
-
-                btn.disabled = false;
-                btn.innerHTML = '<i class="bi bi-play-circle"></i> Login';
-
-                if (data.result.success) {
-                    badge.className = 'badge bg-success';
-                    resultDiv.style.display = 'block';
-                    resultDiv.innerHTML = `
-                        <div class="alert alert-success">
-                            <i class="bi bi-check-circle"></i> <strong>Token captured successfully!</strong><br>
-                            Token: ${data.result.token_length} chars<br>
-                            Cookies: ${data.result.has_cookies ? data.result.cookie_length + ' chars' : 'Not captured'}<br>
-                            ${data.result.expires_at ? 'Expires: ' + new Date(data.result.expires_at).toLocaleString() + '<br>' : ''}
-                            ${data.result.resumed_jobs ? 'Resumed jobs: ' + data.result.resumed_jobs : ''}
-                        </div>`;
-                    // Refresh token status
-                    checkTokenStatus();
-                    checkCredentialsStatus();
-                } else {
-                    badge.className = 'badge bg-danger';
-                    resultDiv.style.display = 'block';
-                    resultDiv.innerHTML = `
-                        <div class="alert alert-danger">
-                            <i class="bi bi-x-circle"></i> <strong>Auto-login failed</strong><br>
-                            ${data.result.error}
-                        </div>`;
-                }
-            }
-        })
-        .catch(err => {
-            console.error('Poll error:', err);
-        });
-}
-
-function checkCredentialsStatus() {
-    const el = document.getElementById('saved-credentials-status');
-    fetch('/api/credentials/status')
-        .then(res => res.json())
-        .then(data => {
-            if (data.has_credentials) {
-                el.innerHTML = `<span class="text-success"><i class="bi bi-check-circle-fill"></i> Saved for ${data.email}</span>`;
-            } else {
-                el.innerHTML = `<span class="text-warning"><i class="bi bi-exclamation-triangle"></i> No saved credentials for automatic refresh</span>`;
-            }
-        })
-        .catch(err => {
-            console.error('Failed to load credentials status:', err);
-            el.innerHTML = `<span class="text-danger"><i class="bi bi-x-circle-fill"></i> Could not load credentials status</span>`;
-        });
-}
-
-function saveCredentials() {
-    const email = document.getElementById('auto-login-email').value.trim();
-    const password = document.getElementById('auto-login-password').value;
-    if (!email || !password) {
-        showNotification('Enter email and password first.', 'error');
-        return;
-    }
-    fetch('/api/credentials', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-    })
-        .then(res => res.json())
-        .then(data => {
-            if (data.success) {
-                showNotification('Credentials saved for automatic refresh.', 'success');
-                checkCredentialsStatus();
-            } else {
-                showNotification('Could not save credentials: ' + (data.error || 'Unknown error'), 'error');
-            }
-        })
-        .catch(err => showNotification('Request failed: ' + err.message, 'error'));
-}
-
-function clearCredentials() {
-    fetch('/api/credentials', { method: 'DELETE' })
-        .then(res => res.json())
-        .then(data => {
-            if (data.success) {
-                showNotification('Saved credentials cleared.', 'success');
-                checkCredentialsStatus();
-            } else {
-                showNotification('Could not clear credentials: ' + (data.error || 'Unknown error'), 'error');
-            }
-        })
-        .catch(err => showNotification('Request failed: ' + err.message, 'error'));
 }
 
 function checkTokenStatus() {
