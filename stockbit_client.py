@@ -116,11 +116,12 @@ class StockbitClient:
         if trade_number is not None:
             params['trade_number'] = trade_number
 
+        # Bearer only: the data API accepts the JWT on its own (verified live), so the
+        # browser cookie jar stays out of data requests. Cookies are used solely by
+        # TokenManager to mint/rotate the JWT.
         headers = HEADERS_TEMPLATE.copy()
         headers['Authorization'] = f'Bearer {token}'
         cookies = self.token_manager.get_cookies() if hasattr(self.token_manager, 'get_cookies') else None
-        if cookies:
-            headers['Cookie'] = cookies
 
         refreshed_on_401 = False
         for attempt in range(retry_count):
@@ -139,15 +140,17 @@ class StockbitClient:
                         and cookies
                     ):
                         refreshed_on_401 = True
-                        refreshed = self.token_manager.refresh_from_cookies(force_rotate=True)
-                        if refreshed.get('success'):
-                            new_token = self.token_manager.get_valid_token(auto_refresh=False)
-                            new_cookies = self.token_manager.get_cookies()
-                            if new_token:
-                                headers['Authorization'] = f'Bearer {new_token}'
-                            if new_cookies:
-                                headers['Cookie'] = new_cookies
-                                cookies = new_cookies
+                        refreshed = self.token_manager.refresh_from_cookies(
+                            force_rotate=True,
+                            stale_token=token,
+                        )
+                        new_token = (
+                            self.token_manager.get_valid_token(auto_refresh=False)
+                            if refreshed.get('success') else None
+                        )
+                        if new_token:
+                            token = new_token
+                            headers['Authorization'] = f'Bearer {new_token}'
                             logger.info("Recovered from HTTP 401 via cookie session refresh; retrying request")
                             continue
 
@@ -236,6 +239,18 @@ class StockbitClient:
                 return {
                     'success': False,
                     'error': f'Request failed: {str(e)}'
+                }
+
+            except Exception as e:
+                # Anything else (bad header value, malformed JSON body, ...) is not
+                # fixed by retrying the same request; report it with its type so the
+                # task row shows the real cause.
+                logger.error(
+                    "Unexpected error fetching %s %s: %s: %s", ticker, date, type(e).__name__, e
+                )
+                return {
+                    'success': False,
+                    'error': f'Unexpected {type(e).__name__}: {str(e)[:300]}'
                 }
 
         return {

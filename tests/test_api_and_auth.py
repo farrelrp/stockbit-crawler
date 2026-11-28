@@ -179,6 +179,49 @@ class TestCookieOnlyAuth(unittest.TestCase):
         self.assertIn('sb_refresh=new_cookie', tm.cookies)
         self.assertIsNotNone(tm.refresh_exp)
 
+    def test_sanitize_cookie_string_drops_trackers_and_unsendable_values(self):
+        jar = (
+            '_ga=GA1.2.3; WZRK_G=abc; ttcsid=1::2; crisp-client%2Fsocket%2Fx=0; '
+            'sb_is_social_logged_in=y; sb_refresh=tok; nick=Budi\u2122; bad=a\nb'
+        )
+        self.assertEqual(
+            auth_module.sanitize_cookie_string(jar),
+            'sb_is_social_logged_in=y; sb_refresh=tok',
+        )
+
+    def test_fetch_page_reports_unexpected_exception_instead_of_raising(self):
+        tm = MagicMock()
+        tm.get_valid_token.return_value = _make_jwt()
+        tm.get_cookies.return_value = None
+        client = StockbitClient(tm)
+        with patch('stockbit_client.requests.get', side_effect=UnicodeEncodeError('latin-1', 'x', 0, 1, 'bad')):
+            res = client._fetch_page('BBCA', '2026-11-27')
+        self.assertFalse(res['success'])
+        self.assertIn('UnicodeEncodeError', res['error'])
+
+    def test_refresh_reuses_token_another_worker_already_rotated(self):
+        stale = _make_jwt(uid=1, exp_offset=3600)
+        current = _make_jwt(uid=2, exp_offset=7200)
+        tm = TokenManager.__new__(TokenManager)
+        tm.token = current
+        tm.exp = tm.decode_token(current)['exp']
+        tm.refresh_exp = None
+        tm.issued_at = None
+        tm.cookies = 'sb_refresh=r1'
+        tm._refresh_lock = __import__('threading').Lock()
+        tm._reload_if_changed_on_disk = MagicMock(return_value=False)
+        tm._save_token = MagicMock()
+
+        with patch.object(auth_module.requests, 'post') as mock_post, \
+             patch.object(auth_module.requests, 'get') as mock_get:
+            res = tm.refresh_from_cookies(force_rotate=True, stale_token=stale)
+
+        self.assertTrue(res['success'])
+        self.assertEqual(res['method'], 'shared')
+        self.assertEqual(tm.token, current)
+        mock_post.assert_not_called()
+        mock_get.assert_not_called()
+
     def test_client_recovers_from_401_using_cookie_refresh_and_uses_symbols_param(self):
         tm = MagicMock()
         tm.get_valid_token.return_value = _make_jwt()
@@ -195,7 +238,14 @@ class TestCookieOnlyAuth(unittest.TestCase):
 
         self.assertTrue(res['success'])
         self.assertEqual(res['count'], 1)
-        tm.refresh_from_cookies.assert_called_once_with(force_rotate=True)
+        tm.refresh_from_cookies.assert_called_once_with(
+            force_rotate=True,
+            stale_token=tm.get_valid_token.return_value,
+        )
+        # Data requests authenticate with the Bearer JWT only; the browser cookie
+        # jar must never be forwarded (unencodable/oversized cookies deferred every task).
+        for call in mock_get.call_args_list:
+            self.assertNotIn('Cookie', call.kwargs['headers'])
         # Verify new Stockbit query param name 'symbols' (not 'symbols[]')
         called_params = mock_get.call_args_list[0].kwargs['params']
         self.assertEqual(called_params['symbols'], 'BBCA')

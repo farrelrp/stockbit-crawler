@@ -67,6 +67,49 @@ def merge_cookie_strings(existing: Optional[str], updates: Dict[str, str]) -> st
     return format_cookie_dict(merged)
 
 
+# Analytics / chat-widget cookies the browser carries for stockbit.com. Stockbit's
+# auth endpoints never read them; forwarding them only bloats the Cookie header
+# (the API rejects header lists above 16 KB) and risks unencodable values.
+_TRACKER_COOKIE_PREFIXES = (
+    '_ga', '_gid', '_gat', '_gcl', '_fbp', '_fbc', '_tt', 'ttcsid', '_ttp',
+    'wzrk_', 'crisp-client', 'g_enabled_idps', 'g_state', '_hj', '_clck', '_clsk',
+    'ajs_', 'amp_', 'mp_', '_uet', 'intercom-', '__cf_bm', 'undefined',
+)
+_MAX_COOKIE_HEADER_BYTES = 8000
+
+
+def _is_header_safe(value: str) -> bool:
+    """True when the text can be sent in an HTTP header (latin-1, no control chars)."""
+    try:
+        value.encode('latin-1')
+    except UnicodeEncodeError:
+        return False
+    return not any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def sanitize_cookie_string(cookie_str: Optional[str]) -> str:
+    """
+    Reduce a browser cookie jar to what Stockbit auth needs.
+
+    Drops tracker cookies and any cookie that cannot be encoded into an HTTP
+    header. Without this, one odd cookie made every API request raise
+    UnicodeEncodeError (or a 16 KB header overflow), so every task was deferred.
+    """
+    kept: Dict[str, str] = {}
+    for name, value in parse_cookie_string(cookie_str).items():
+        lowered = name.lower()
+        if any(lowered.startswith(prefix) for prefix in _TRACKER_COOKIE_PREFIXES):
+            continue
+        if not _is_header_safe(name) or not _is_header_safe(value):
+            logger.warning("Dropping cookie %r: not sendable in an HTTP header", name[:40])
+            continue
+        kept[name] = value
+    header = format_cookie_dict(kept)
+    if len(header) > _MAX_COOKIE_HEADER_BYTES:
+        logger.warning("Cookie header is %d bytes; Stockbit may reject it", len(header))
+    return header
+
+
 def _strip_wrapping_quotes(text: str) -> str:
     text = text.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
@@ -243,6 +286,7 @@ class TokenManager:
         self.issued_at: Optional[datetime] = None
         self.cookies: Optional[str] = None
         self._refresh_lock = threading.Lock()
+        self._file_mtime: Optional[float] = None
         self._load_token()
 
     def _load_token(self):
@@ -254,11 +298,34 @@ class TokenManager:
                     self.token = data.get('token')
                     self.exp = data.get('exp')
                     self.refresh_exp = data.get('refresh_exp')
-                    self.cookies = data.get('cookies')
-                    if data.get('issued_at'):
-                        self.issued_at = datetime.fromisoformat(data['issued_at'])
+                    self.cookies = sanitize_cookie_string(data.get('cookies')) or None
+                    self.issued_at = (
+                        datetime.fromisoformat(data['issued_at']) if data.get('issued_at') else None
+                    )
+                self._file_mtime = TOKEN_FILE.stat().st_mtime
             except Exception as e:
                 logger.error("Failed to load token: %s", e)
+
+    def _reload_if_changed_on_disk(self) -> bool:
+        """
+        Pick up a session another process saved (the orderbook daemon and the web
+        app share token.json). /login/refresh invalidates the previous access JWT
+        and refresh cookie, so a process holding the old pair must adopt the new
+        one instead of refreshing with dead cookies.
+        """
+        try:
+            if not TOKEN_FILE.exists():
+                return False
+            mtime = TOKEN_FILE.stat().st_mtime
+            known_mtime = getattr(self, '_file_mtime', None)
+            if known_mtime is not None and mtime <= known_mtime:
+                return False
+            before = self.token
+            self._load_token()
+            return self.token != before
+        except Exception as e:
+            logger.warning("Could not re-read token file: %s", e)
+            return False
 
     def _save_token(self):
         """Save token and cookies to file."""
@@ -272,6 +339,7 @@ class TokenManager:
             }
             with open(TOKEN_FILE, 'w') as f:
                 json.dump(data, f)
+            self._file_mtime = TOKEN_FILE.stat().st_mtime
         except Exception as e:
             logger.error("Failed to save token: %s", e)
 
@@ -325,6 +393,7 @@ class TokenManager:
         self,
         force_rotate: bool = False,
         cookies_override: Optional[str] = None,
+        stale_token: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Bootstrap or rotate the access JWT using stored HttpOnly session cookies.
@@ -334,9 +403,29 @@ class TokenManager:
         2. If that fails (401) or returns a near-expiry token, or force_rotate=True,
            calls POST /login/refresh which rotates both the 24h access JWT and
            the 7-day HttpOnly refresh cookie.
+
+        Rotating invalidates the previous access JWT immediately (verified live),
+        so callers reacting to a 401 pass the token that failed as `stale_token`:
+        if another worker or process already replaced it, that newer token is
+        reused instead of rotating again and killing the one they just got.
         """
         with self._refresh_lock:
-            cookie_str = (cookies_override or self.cookies or '').strip()
+            if not cookies_override:
+                self._reload_if_changed_on_disk()
+                if (
+                    stale_token
+                    and self.token
+                    and self.token != stale_token
+                    and not self.is_expired()
+                ):
+                    return {
+                        'success': True,
+                        'method': 'shared',
+                        'message': 'Session already refreshed',
+                        'expires_at': datetime.fromtimestamp(self.exp).isoformat() if self.exp else None,
+                    }
+
+            cookie_str = sanitize_cookie_string(cookies_override or self.cookies)
             if not cookie_str:
                 return {'success': False, 'error': 'No session cookies available for refresh'}
 
@@ -461,7 +550,7 @@ class TokenManager:
                 if response.status_code == 401:
                     if attempt == 0 and self.cookies:
                         logger.info("Trading key returned 401; attempting cookie refresh...")
-                        refreshed = self.refresh_from_cookies(force_rotate=True)
+                        refreshed = self.refresh_from_cookies(force_rotate=True, stale_token=token)
                         if refreshed.get('success'):
                             token = self.token
                             continue
@@ -498,9 +587,10 @@ class TokenManager:
             self.issued_at = datetime.now()
 
             if cookies:
-                parsed = parse_cookie_string(cookies)
-                self.cookies = format_cookie_dict(parsed) if parsed else cookies.strip()
-                logger.info("Cookies saved for session refresh and WebSocket authentication")
+                cleaned_cookies = sanitize_cookie_string(cookies)
+                if cleaned_cookies:
+                    self.cookies = cleaned_cookies
+                    logger.info("Cookies saved for session refresh and WebSocket authentication")
 
             self._save_token()
 
